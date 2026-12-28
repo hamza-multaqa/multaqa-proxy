@@ -1,9 +1,16 @@
 /**
  * Multaqa Telegram proxy - Netlify Function.
- * Forwards /bot<TOKEN>/<method> and /file/bot<TOKEN>/<path> to https://api.telegram.org
- * unchanged, and answers / with {ok:true}. Refuses any token other than TOKEN.
+ *
+ * Only requests under /9e1f82830e24df879b49163f349db9e9e9c9dad8/ are served; everything else is a 404, so the
+ * path itself is the access key and no secret has to be stored in the site.
+ * The prefix is stripped and the rest is forwarded unchanged to
+ * https://api.telegram.org, so both shapes work:
+ *   /9e1f82830e24df879b49163f349db9e9e9c9dad8/bot<TOKEN>/<method>
+ *   /9e1f82830e24df879b49163f349db9e9e9c9dad8/file/bot<TOKEN>/<path>
  */
 const UPSTREAM = 'https://api.telegram.org';
+const PREFIX = '9e1f82830e24df879b49163f349db9e9e9c9dad8';
+const BASE = '/' + PREFIX;
 const BOT_PATH = /^\/(file\/)?bot(\d{6,}:[A-Za-z0-9_-]{30,})(\/|$)/;
 const STRIP = new Set([
   'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade',
@@ -16,22 +23,19 @@ exports.handler = async (event) => {
   const path = event.path || '/';
   const qs = event.rawQuery ? '?' + event.rawQuery : '';
 
-  if (path === '/' || path === '') {
+  if (path !== BASE && !path.startsWith(BASE + '/')) {
+    return json(404, { ok: false, error: 'not found' });
+  }
+
+  let rest = path.slice(BASE.length);
+  if (!rest) rest = '/';
+
+  if (rest === '/') {
     return json(200, { ok: true, service: 'multaqa-telegram-proxy', forwards: UPSTREAM });
   }
 
-  const m = path.match(BOT_PATH);
-  if (!m) {
+  if (!BOT_PATH.test(rest)) {
     return json(404, { ok: false, error: 'only /bot<token>/... and /file/bot<token>/... are proxied' });
-  }
-
-  const token = m[2];
-  const expected = process.env.TOKEN;
-  if (!expected) {
-    return json(403, { ok: false, error: 'proxy is not configured: set the TOKEN variable' });
-  }
-  if (token !== expected) {
-    return json(403, { ok: false, error: 'unknown bot token for this proxy' });
   }
 
   const headers = {};
@@ -48,7 +52,7 @@ exports.handler = async (event) => {
 
   let res;
   try {
-    res = await fetch(UPSTREAM + path + qs, init);
+    res = await fetch(UPSTREAM + rest + qs, init);
   } catch (error) {
     return json(502, { ok: false, error: 'upstream unreachable', detail: String(error) });
   }
